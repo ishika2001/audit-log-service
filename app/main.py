@@ -50,4 +50,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def verify_chain():
         return service.verify()
 
+    # ---- Scenario B ----
+    @app.post("/audit/retention/run")
+    def run_retention():
+        return service.run_retention()
+
     return app

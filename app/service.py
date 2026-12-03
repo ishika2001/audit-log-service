@@ -2,7 +2,7 @@
 import json
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import hashing
 from .db import connect, init_db
@@ -169,3 +169,14 @@ class AuditService:
         head = {"seq": expected_seq - 1, "hash": expected_prev} if checked else None
         return {"intact": True, "recordsChecked": checked, "archivedRecordsChecked": archived,
                 "chainHead": head, "firstViolation": None}
+
+    # ---------- retention (Scenario B) ----------
+    def run_retention(self, now: datetime | None = None) -> dict:
+        """Soft-delete (archive) records older than the retention window. Rows are kept, so the chain
+        stays whole and verify() needs no special case."""
+        now = now or utcnow()
+        cutoff = format_ts(now - timedelta(days=self.retention_days))
+        with connect(self.database_url) as conn:
+            cur = conn.execute("UPDATE audit_records SET archived_at = %s "
+                               "WHERE archived_at IS NULL AND timestamp < %s", (format_ts(now), cutoff))
+            return {"archived": cur.rowcount, "retentionDays": self.retention_days, "cutoff": cutoff}
