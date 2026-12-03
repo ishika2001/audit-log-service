@@ -25,7 +25,7 @@ def test_canonical_ignores_key_order_and_whitespace():
 
 
 def test_canonical_handles_unicode():
-    assert h.canonical({"n": "Zoë"}) == '{"n":"Zoë"}'.encode("utf-8")
+    assert h.canonical({"n": "Zoë"}) == '{"n":"Zoë"}'.encode()
 
 
 def test_content_hash_is_deterministic():
