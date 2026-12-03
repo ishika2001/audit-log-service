@@ -5,8 +5,8 @@ from fastapi import FastAPI, HTTPException, Query
 
 from .config import Settings
 from .db import init_db, ping
-from .schemas import EventIn
-from .service import AuditService
+from .schemas import EventIn, RedactIn
+from .service import AuditService, NotFoundError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -26,7 +26,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def write_event(event: EventIn):
         try:
             return service.append(event.eventType, event.actorId, event.resourceType,
-                                  event.resourceId, event.payload)
+                                  event.resourceId, event.payload, event.sensitiveFields)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
 
@@ -54,5 +54,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/audit/retention/run")
     def run_retention():
         return service.run_retention()
+
+    @app.post("/audit/events/{event_id}/redact")
+    def redact_event(event_id: str, body: RedactIn):
+        try:
+            return service.redact(event_id, body.fields)
+        except NotFoundError:
+            raise HTTPException(404, "event not found") from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
 
     return app

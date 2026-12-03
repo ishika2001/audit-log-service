@@ -21,6 +21,9 @@ def format_ts(dt: datetime) -> str:
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
+class NotFoundError(Exception):
+    pass
+
 
 def _to_record(row, with_status: bool = True) -> dict:
     rec = {
@@ -180,3 +183,28 @@ class AuditService:
             cur = conn.execute("UPDATE audit_records SET archived_at = %s "
                                "WHERE archived_at IS NULL AND timestamp < %s", (format_ts(now), cutoff))
             return {"archived": cur.rowcount, "retentionDays": self.retention_days, "cutoff": cutoff}
+
+    # ---------- redaction (Scenario B) ----------
+    def redact(self, event_id: str, fields: list[str]) -> dict:
+        """Crypto-shred: null the value and delete its salt. The commitment (inside the hash) stays."""
+        with connect(self.database_url) as conn:
+            row = conn.execute("SELECT * FROM audit_records WHERE event_id = %s FOR UPDATE",
+                               (event_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(event_id)
+            commitments = json.loads(row["commitments"])
+            unknown = [f for f in fields if f not in commitments]
+            if unknown:
+                raise ValueError(f"not declared as sensitive when written: {unknown}")
+            payload = json.loads(row["payload"])
+            salts = json.loads(row["salts"])
+            redacted = json.loads(row["redacted_fields"])
+            for f in fields:
+                payload[f] = None
+                salts.pop(f, None)
+                if f not in redacted:
+                    redacted.append(f)
+            updated = conn.execute(
+                "UPDATE audit_records SET payload=%s, salts=%s, redacted_fields=%s WHERE seq=%s RETURNING *",
+                (json.dumps(payload), json.dumps(salts), json.dumps(sorted(redacted)), row["seq"])).fetchone()
+        return _to_record(updated)
