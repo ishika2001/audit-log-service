@@ -1,6 +1,7 @@
 """HTTP layer. Deliberately NO update/delete route for events (append-only)."""
+from datetime import datetime
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 
 from .config import Settings
 from .db import init_db, ping
@@ -28,5 +29,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                   event.resourceId, event.payload)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+
+    def _check_range(time_from, time_to):
+        if time_from and time_to and time_from > time_to:
+            raise HTTPException(400, "'from' must not be later than 'to'")
+
+    @app.get("/audit/events")
+    def query_events(actorId: str | None = None, resourceType: str | None = None,
+                     resourceId: str | None = None, eventType: str | None = None,
+                     time_from: datetime | None = Query(None, alias="from"),
+                     time_to: datetime | None = Query(None, alias="to"),
+                     includeArchived: bool = False,
+                     limit: int = Query(50, ge=1, le=500),
+                     cursor: int | None = Query(None, ge=0)):
+        _check_range(time_from, time_to)
+        return service.query(actorId, resourceType, resourceId, eventType, time_from, time_to,
+                             includeArchived, limit, cursor)
 
     return app
