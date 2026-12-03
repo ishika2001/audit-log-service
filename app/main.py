@@ -7,12 +7,13 @@ from .config import Settings
 from .db import init_db, ping
 from .schemas import EventIn, RedactIn
 from .service import AuditService, NotFoundError
+from .signing import Signer
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     init_db(settings.database_url)
-    service = AuditService(settings.database_url, settings.retention_days)
+    service = AuditService(settings.database_url, settings.retention_days, Signer(settings.signing_key_path))
     app = FastAPI(title="Tamper-Evident Audit Log Service", version="1.0.0")
 
     @app.get("/health")
@@ -63,5 +64,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "event not found") from None
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+
+    @app.get("/audit/export")
+    def export_bundle(actorId: str | None = None, resourceId: str | None = None):
+        try:
+            return service.export_bundle(actorId, resourceId)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/audit/signing-key")
+    def signing_key():
+        return {"algorithm": "Ed25519", "publicKey": service.signer.public_key_hex}
 
     return app

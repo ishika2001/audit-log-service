@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import hashing
 from .db import connect, init_db
+from .signing import Signer
 
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"  # fixed width => string order == time order
 APPEND_LOCK_KEY = 724_001  # arbitrary constant for pg_advisory_xact_lock (serialises appends)
@@ -48,9 +49,10 @@ def _to_record(row, with_status: bool = True) -> dict:
 
 
 class AuditService:
-    def __init__(self, database_url: str, retention_days: int = 365):
+    def __init__(self, database_url: str, retention_days: int = 365, signer: Signer | None = None):
         self.database_url = database_url
         self.retention_days = retention_days
+        self.signer = signer
         init_db(database_url)
 
     # ---------- write ----------
@@ -208,3 +210,27 @@ class AuditService:
                 "UPDATE audit_records SET payload=%s, salts=%s, redacted_fields=%s WHERE seq=%s RETURNING *",
                 (json.dumps(payload), json.dumps(salts), json.dumps(sorted(redacted)), row["seq"])).fetchone()
         return _to_record(updated)
+
+    # ---------- export (Scenario B) ----------
+    def export_bundle(self, actor_id=None, resource_id=None) -> dict:
+        if self.signer is None:
+            raise RuntimeError("signer not configured")
+        if actor_id is None and resource_id is None:
+            raise ValueError("actorId or resourceId is required")
+        clauses, params = self._filters(actor_id, None, resource_id, None, None, None, include_archived=True)
+        with connect(self.database_url) as conn:
+            rows = conn.execute("SELECT * FROM audit_records WHERE " + " AND ".join(clauses) +
+                                " ORDER BY seq", params).fetchall()
+            head = conn.execute("SELECT seq, hash FROM audit_records ORDER BY seq DESC LIMIT 1").fetchone()
+        body = {
+            "bundleVersion": 1,
+            "hashAlgorithm": "SHA-256",
+            "genesisHash": hashing.GENESIS_HASH,
+            "exportedAt": format_ts(utcnow()),
+            "filter": {"actorId": actor_id, "resourceId": resource_id},
+            "chainHeadAtExport": {"seq": head["seq"], "hash": head["hash"]} if head else None,
+            "records": [_to_record(r, with_status=False) for r in rows],
+        }
+        body["signature"] = {"algorithm": "Ed25519", "publicKey": self.signer.public_key_hex,
+                             "value": self.signer.sign(hashing.canonical(body))}
+        return body
