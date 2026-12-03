@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.db import connect, init_db, ping
 from app.main import create_app
+from app.service import AuditService
 
 TEST_DB_URL = os.environ.get("AUDIT_TEST_DATABASE_URL",
                              "postgresql://audit:audit@localhost:5432/audit_test")
@@ -25,3 +26,9 @@ def settings(tmp_path):
 @pytest.fixture
 def client(settings):
     return TestClient(create_app(settings))
+
+
+@pytest.fixture
+def service(settings):
+    """Direct access to the service (used to create records with old timestamps)."""
+    return AuditService(settings.database_url, settings.retention_days)
