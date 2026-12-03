@@ -234,3 +234,35 @@ class AuditService:
         body["signature"] = {"algorithm": "Ed25519", "publicKey": self.signer.public_key_hex,
                              "value": self.signer.sign(hashing.canonical(body))}
         return body
+
+    # ---------- compliance report (Scenario C) ----------
+    def account_access_report(self, resource_id, time_from=None, time_to=None, event_type=None,
+                              resource_type="CLIENT_ACCOUNT") -> dict:
+        clauses, params = self._filters(None, resource_type, resource_id, event_type,
+                                        time_from, time_to, include_archived=True)
+        with connect(self.database_url) as conn:
+            rows = conn.execute("SELECT * FROM audit_records WHERE " + " AND ".join(clauses) +
+                                " ORDER BY seq", params).fetchall()
+        actors: dict[str, dict] = {}
+        for r in rows:
+            a = actors.setdefault(r["actor_id"], {"actorId": r["actor_id"], "eventCount": 0,
+                                                  "firstEventAt": r["timestamp"],
+                                                  "lastEventAt": r["timestamp"], "eventTypes": {}})
+            a["eventCount"] += 1
+            a["lastEventAt"] = r["timestamp"]
+            a["eventTypes"][r["event_type"]] = a["eventTypes"].get(r["event_type"], 0) + 1
+        v = self.verify()
+        return {
+            "reportType": "CLIENT_ACCOUNT_ACCESS",
+            "generatedAt": format_ts(utcnow()),
+            "resource": {"resourceType": resource_type, "resourceId": resource_id},
+            "period": {"from": format_ts(time_from) if time_from else None,
+                       "to": format_ts(time_to) if time_to else None},
+            "totalEvents": len(rows),
+            "actors": sorted(actors.values(), key=lambda a: -a["eventCount"]),
+            "events": [{"seq": r["seq"], "eventId": r["event_id"], "eventType": r["event_type"],
+                        "actorId": r["actor_id"], "timestamp": r["timestamp"], "hash": r["hash"]}
+                       for r in rows],
+            "integrity": {"chainIntact": v["intact"], "chainHead": v["chainHead"],
+                          "firstViolation": v["firstViolation"]},
+        }

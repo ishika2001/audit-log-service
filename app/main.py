@@ -76,4 +76,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def signing_key():
         return {"algorithm": "Ed25519", "publicKey": service.signer.public_key_hex}
 
+    # ---- Scenario C ----
+    @app.get("/audit/reports/account-access")
+    def account_access_report(resourceId: str, eventType: str | None = None,
+                              time_from: datetime | None = Query(None, alias="from"),
+                              time_to: datetime | None = Query(None, alias="to")):
+        _check_range(time_from, time_to)
+        return service.account_access_report(resourceId, time_from, time_to, eventType)
+
     return app
