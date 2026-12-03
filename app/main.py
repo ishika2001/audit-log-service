@@ -46,4 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return service.query(actorId, resourceType, resourceId, eventType, time_from, time_to,
                              includeArchived, limit, cursor)
 
+    @app.get("/audit/verify")
+    def verify_chain():
+        return service.verify()
+
     return app

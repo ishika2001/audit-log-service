@@ -119,3 +119,53 @@ class AuditService:
         rows = rows[:limit]
         return {"items": [_to_record(r) for r in rows],
                 "nextCursor": rows[-1]["seq"] if has_more else None}
+
+    # ---------- verification ----------
+    @staticmethod
+    def _check_row(row, expected_seq: int, expected_prev: str):
+        """Return (violationType, detail) for the first problem found in this row, or None."""
+        if row["seq"] != expected_seq:
+            return ("SEQUENCE_GAP", f"expected seq {expected_seq}, found {row['seq']}: "
+                                    "record(s) deleted or reordered")
+        if row["prev_hash"] != expected_prev:
+            return ("PREV_HASH_MISMATCH", "prev_hash does not equal the hash of the preceding record")
+        payload = json.loads(row["payload"])
+        commitments = json.loads(row["commitments"])
+        content = hashing.content_fields(row["seq"], row["event_id"], row["event_type"], row["actor_id"],
+                                         row["resource_type"], row["resource_id"], row["timestamp"],
+                                         payload, commitments)
+        if hashing.content_hash(content) != row["content_hash"]:
+            return ("CONTENT_HASH_MISMATCH", "record content no longer matches its content_hash")
+        if hashing.record_hash(row["prev_hash"], row["content_hash"]) != row["hash"]:
+            return ("RECORD_HASH_MISMATCH", "stored hash does not equal H(prev_hash, content_hash)")
+        salts = json.loads(row["salts"])
+        redacted = set(json.loads(row["redacted_fields"]))
+        for field, commitment in commitments.items():
+            if field in redacted:
+                continue  # legitimately redacted: value and salt are gone by design
+            if field not in salts or field not in payload or \
+                    hashing.commit_value(salts[field], payload[field]) != commitment:
+                return ("SENSITIVE_FIELD_MISMATCH",
+                        f"value of sensitive field '{field}' does not match its commitment")
+        return None
+
+    def verify(self) -> dict:
+        """Walk the FULL chain in order (archived records included) and report the first violation."""
+        expected_seq, expected_prev = 1, hashing.GENESIS_HASH
+        checked = archived = 0
+        with connect(self.database_url) as conn:
+            with conn.cursor(name="verify_walk") as cur:  # server-side cursor: constant memory
+                cur.execute("SELECT * FROM audit_records ORDER BY seq")
+                for row in cur:
+                    problem = self._check_row(row, expected_seq, expected_prev)
+                    if problem:
+                        return {"intact": False, "recordsChecked": checked,
+                                "archivedRecordsChecked": archived, "chainHead": None,
+                                "firstViolation": {"seq": row["seq"], "eventId": row["event_id"],
+                                                   "violationType": problem[0], "detail": problem[1]}}
+                    checked += 1
+                    archived += row["archived_at"] is not None
+                    expected_seq, expected_prev = row["seq"] + 1, row["hash"]
+        head = {"seq": expected_seq - 1, "hash": expected_prev} if checked else None
+        return {"intact": True, "recordsChecked": checked, "archivedRecordsChecked": archived,
+                "chainHead": head, "firstViolation": None}
